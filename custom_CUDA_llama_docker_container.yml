@@ -1,0 +1,23 @@
+services:
+  llama-master:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: llama-master
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - /mnt/your-pool/models:/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command: >
+      -m /models/{Desired Model}
+      --host 0.0.0.0
+      --port 8080
+      --rpc 192.168.1.101:50052,192.168.1.102:50052,192.168.1.103:50052,192.168.1.104:50052,192.168.1.105:50052,192.168.1.106:50052,192.168.1.107:50052
+      -ngl 99
+      -c 4096
