@@ -16,4 +16,4 @@ services
 
 The Ansible playbooks, Docker Compose configurations, and documentation in this repository are licensed under the [MIT License](LICENSE).
 
-The prebuilt container image is derived from [`ghcr.io/ggml-org/llama.cpp:server`](https://github.com/ggml-org/llama.cpp) (MIT License). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for upstream copyright and license notices. External tools installed during setup (such as `shaderc` and Termux) and third-party AI models remain subject to their respective upstream licenses.
+The prebuilt container image and instructions on generating a custom container image (detailed in custom_CUDA_llama_docker_container) are derived from [`ghcr.io/ggml-org/llama.cpp:server`](https://github.com/ggml-org/llama.cpp) (MIT License). See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for upstream copyright and license notices. External tools installed during setup (such as `shaderc` and Termux) and third-party AI models remain subject to their respective upstream licenses.
