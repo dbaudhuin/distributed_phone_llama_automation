@@ -23,7 +23,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ### Notes:
-- The prebuilt container image provided in "README.md" and the instructions on generating a custom container image (detailed in custom_CUDA_llama_docker_container.yml) are derived from the ghcr.io/ggml-org/llama.cpp:server image.
+- The prebuilt container image provided in "README.md" and the instructions on generating a custom container image (detailed in [custom_CUDA_llama_docker_container.yml](custom_CUDA_llama_docker_container.yml)) are derived from the ghcr.io/ggml-org/llama.cpp:server image.
 
 - Shaderc (Apache 2.0 License) and Termux (GPLv3 License) are installed externally by the user rather than bundled in this repository.
 
