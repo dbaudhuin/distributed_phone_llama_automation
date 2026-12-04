@@ -4,6 +4,61 @@ This guide covers building the custom CUDA + RPC container on a server with a CU
 
 > **Important:** `llama.cpp`'s RPC protocol is strictly commit-locked. The Docker container and every Android phone worker must be compiled from the **exact same `llama.cpp` git commit hash**. This guide details how to syncronize `llama.cpp` between both kinds of devices.
 
+## Tools & Concepts:
+
+### Termux
+An Android terminal emulator and linux environment that lets users run native command line tools, compilers, and background services on an Android phone.
+
+### $PREFIX
+#### Termux Concept
+Termux's root installation directory path (`/data/data/com.termux/files/user`), where Termux packages, headers, libraries, and configuration files live instead of within spreadout Linux directories.
+
+### `llama-server` & `llama.cpp`
+#### The Coordination Server and Phone Program Combination
+An open-source C/C++ inference engine for running quantized LLMs (`.gguf` files) efficiently across CPUs and GPUs. `llama-server`  provides a HTTP/chat API and coordinates distributed execution across RPC Workers.
+
+### RPC Worker
+#### Used in the `ggml-rpc-server` on the distributed phones
+A lightweight network service that exposes a devices compute backend (mobile GPU, CPU, etc...) over TCP so a coordination server (in this case `llama-server`) can offload LLM model layers and tensor operations across the network.
+
+### Docker
+#### Runs the Coordination Server
+A containerization platform that packages an application (in this case `llama-server`) and its dependencies into an isolalted, reproducible image so it runs consistently on a host system.
+
+### Shader 
+#### Small GPU Program
+Tells the GPU how to process data in parallel across thousands of threads at once.
+
+### Vulkan
+#### Graphics Compute API
+A low-overhead, cross-platform graphics and compute API.
+
+### Mesa Turnip
+#### `mesa-vulcan-icd-freedreno`
+An open-source Vulkan driver implementation for Qualcomm Adreno GPUs (commonly found in Android phones) that's an alternative to stock vendor drivers that may have shader or compute bugs. Either the stock or open-source drivers can be used.
+
+### SPIR-V
+#### Binary Intermediate Language
+Used for graphics and compute shaders in APIs like Vulkan and OpenCL to compile shaders into SPIR-V bytecode. This bytecode is then used by Vulkan to run the desired operations.
+
+### SPIRV-Headers
+Provides the definitions, opcodes, and C/C++ headers that describe the SPIR-V format so tools and libraries can generate/validate SPIR-V modules.
+
+### `shaderc`
+Googles Library and toolchain collection for compiling shaders.
+
+### `glslc
+#### SPIR-V Compiler
+Compiles shader source code into SPIR-V binaries so Vulkan can load them into a compute pipeline. `shaderc` contains `glslc`.
+
+### `ggml-vulkan`
+#### Backend Instruction Translator
+Translates neural network operations into Vulkan compute shaders and buffers to run on GPUs. `ggml-vulkan` consumes the SPIR-V bytecode to run the desired operations.
+
+### CMake
+#### Cross Platform Build Configuration Tool
+Inspects the system and compiler options (Denoted with `-D...` flags) to generate build files for a chosen build backend.
+
 ---
 
 ## Part 1: Docker Container Master Setup
@@ -35,7 +90,7 @@ This guide covers building the custom CUDA + RPC container on a server with a CU
 The official `ghcr.io/ggml-org/llama.cpp:server-cuda` image **does not** include RPC support (`-DGGML_RPC=ON`) and can fail CUDA forward-compatibility checks on TrueNAS drivers. **Build a local image** targeted to the CUDA enabled GPU:
 
 ```bash
-mkdir -p /mnt/{dataset}/{structure}/{made}/{during}/{step}/{1.1}/build && cd /mnt/{dataset}/{structure}/{made}/{during}/{step}/{1.1}/build
+mkdir -p /mnt/{dataset}/{structure}/{made}/{during}/{step}/{1.1}/build && cd /mnt/{dataset}/{structure}/{made}/{during}/{prta}/{1.1}/build
 
 cat << 'EOF' > Dockerfile
 FROM nvidia/cuda:12.4.1-devel-ubuntu22.04
@@ -57,7 +112,7 @@ docker build -t llama-rpc-cuda:latest .
 - `FROM` sets the **base Docker image** to be used and modified.
 - `RUN` **runs commands** within the base docker image. Here the commands `apt-get update` and `apt-get install` **update** the Docker image and **install** the inputted **programs** `git`, `cmake`, `build-essential`. These tools will be used to clone a git repository and generate the custom build. The `-y` flag inputs "YES" when the `apt-get install` commands asks for user input.
 - `RUN` runs commands like the previous line. The `git clone` command **downloads** the **repository** at the inputted URL into the inputted directory. The `--depth 1` flag specifies to download only the **latest commit** from the repository.
-- `cmake -B build` generates the **custom build** in a new `build` directory with the `-B` flag. The **flags** below it are **changes** being made in the build process. `-DGGML_CUDA=ON` enables CUDA GPU acceleration, `DGGML_RPC=ON` enables the GGMP RPC backend, allowing `llama.cpp` to offload layers of an LLM to a remote GPU over the network, `-DBUILD_SHARED_LIBS=OFF` statically links everything in the final binary so there are no `.so` files that need to be copied seperatly during runtime. `DCMAKE_CUDA_ARCHITECTURES={desired target compute capability}` enables the targeted compute capability corresponding to the desired GPU. For example "86" corresponds to NVIDIA RTX 3000 series GPUs. **To find other target compute capability** inputs, reference the **official NVIDIA lookup table** at "https://developer.nvidia.com/cuda/gpus".
+- `cmake -B build` generates the **custom build** in a new `build` directory with the `-B` flag. The **flags** below it are **changes** being made in the build process. The `-DGGML_CUDA=ON` argument enables CUDA GPU acceleration, the `DGGML_RPC=ON` argument enables the GGMP RPC backend, allowing `llama.cpp` to offload layers of an LLM to a remote GPU over the network, the `-DBUILD_SHARED_LIBS=OFF` argument statically links everything in the final binary so there are no `.so` files that need to be copied seperatly during runtime. The `DCMAKE_CUDA_ARCHITECTURES={desired target compute capability}` argument enables the targeted compute capability corresponding to the desired GPU. For example "86" corresponds to NVIDIA RTX 3000 series GPUs. **To find other target compute capability** inputs, reference the **official NVIDIA lookup table** at "https://developer.nvidia.com/cuda/gpus".
 - `cmake --build build --config Release -j $(nproc) --target llama-server` **complies** the release mode to use all available CPU cores, while building only the `llama-server` HTTP target.
 - `ENTRYPOINT ["/app/build/bin/llama-server"]` sets the containers **default command**. This **starts** the `llama-server` right when the `docker run` command is ran on the host TrueNAS system.
 - `docker build -t llama-rpc-cuda:latest` **builds a docker image** and calls it "llama-rpc-cuda and gives it a tag "latest" using the `-t` flag."
@@ -103,8 +158,10 @@ ip addr show wlan0 | grep "inet "
 
 The phone can be remotely accessed via the following SSH command on a client PC:
 ```
-ssh -p 8022 {IP address outputted on the phone}:{output of the whoami command}
+ssh -p 8022 {IP address outputted on the phone}@{output of the whoami command}
 ```
+- `ssh` allows whatever computer you run it on to remote into another computer (in this case the phones). The `-p` argument specifies a port number. Normally `ssh` uses port number 22 by default; however, termux uses port 8022 for `ssh`.
+
 From now on, any commands to be ran on the phone can be ran within the SSH instance on the client PC instead.
 
 ### 2. Install Build Tools, Vulkan Packages, and Mesa Turnip Driver
@@ -113,10 +170,13 @@ Qualcomm's stock Android Adreno Vulkan driver crashes with `vk::Device::createCo
 pkg install -y git cmake clang ninja vulkan-headers vulkan-loader-android python x11-repo
 pkg install -y mesa-vulkan-icd-freedreno
 ```
-*(Note: If a phone uses a non-Qualcomm GPU such as ARM Mali or Samsung Xclipse, skip `mesa-vulkan-icd-freedreno` and use the stock Android Vulkan loader in Step 5.)*
+>*(Note: If a phone uses a non-Qualcomm GPU such as ARM Mali or Samsung Xclipse, skip `mesa-vulkan-icd-freedreno` and use the stock Android Vulkan loader in Step 5.)*
+
+- `pkg install -y git cmake clang ninja vulkan-headers vulkan-loader-android python x11-repo` **installs git, CMake, clang, ninja, vulkan-headers, vulkan-loader-android, python, x11-repo, and mesa-vulkan-icd-freedreno** on the phone.
+
 
 ### 3. Build `glslc` and Install `SPIRV-Headers`
-`ggml-vulkan` requires `glslc` to compile shaders and the standalone `SPIRV-Headers` CMake config:
+`ggml-vulkan` requires `glslc` to compile shaders and the standalone `SPIRV-Headers` CMake configuration:
 ```bash
 git clone https://github.com/google/shaderc.git ~/shaderc
 cd ~/shaderc && ./utils/git-sync-deps
@@ -128,6 +188,16 @@ cd ~/shaderc/third_party/spirv-headers
 cmake -B build -DCMAKE_INSTALL_PREFIX=$PREFIX
 cmake --install build
 ```
+- The `git clone` command **downloads** the **repository** at the inputted URL into the inputted directory.
+- `cd` moves the terminal session into the the inputted directory. Right after moving the terminal session, `./utils/git-sync-deps` runs `git-sync-deps` as an executable to populate `~/shaderc/third_party/` with matching versions of shaderc's dependencies (like `SPIRV-Headers` and SPIRV-Tools).
+- `cmake` here configures the `shaderc` build system to compile `glslc`. The `-B` argument sets the build directory to the inputted directory (build). The `-G Ninja` argument chooses "Ninja" as the build generator since it tends to run faster on mobile CPUs. The `-DCMAKE_BUILD_TYPE=Release` argument optimizes CMake to use less space. The `-DSHADERC_SKIP_TESTS=ON` argument tells `scaderc` to skip building tests during compilation.
+- The next `cmake` command **compiles** the `glslc` binary using the configurations set in the previous CMake command with `--build` (invokes the Ninja build tool, and sets both the `-DCMAKE_BUILD_TYPE=Release` `DSHADERC_SKIP_TESTS=ON` arguments). `build` points to the previously set build directory. `--target glslc_exe` only builds the `glslc_exe` target instead of compling every libary, tool, or test in `shaderc`. `$(nproc)` allows Ninja to run parallel jobs by passing `-j` in.
+
+These optimizations are very helpful. Compiling `glslc` takes quite a while. They can technically be skipped; however, it is not recommended to do so.
+
+- `cd` moves the terminal session into the inputted directory. Here it is placing the terminal to run cmake.
+- `cmake -B build`, like before, conifigures a `cmake` build in the build subdirectory. The `-DCMAKE_INSTALL_PREFIX` argument is being set to `$PREFIX` (Termux'x main installation prefix `/data/data/com.termux/files/usr`). 
+- `cmake --install build` Copies the headers and CMake metadata from `build` into the `$PREFIX` directory.
 
 ### 4. Clone `llama.cpp`, Apply Android Vulkan Fix, and Compile `ggml-rpc-server`
 Two Termux-specific adjustments are required so `ggml-rpc-server` compiles and runs without crashing:
@@ -139,7 +209,7 @@ Replace `COMMIT_HASH` below with the exact commit hash from Part 1, Step 3:
 git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp
 cd ~/llama.cpp
 git fetch --depth 50 origin master
-git checkout COMMIT_HASH
+git checkout {COMMIT_HASH}
 
 # Disable buffer_device_address to prevent Android Vulkan null-pointer segfaults
 python3 -c '
@@ -171,7 +241,7 @@ cd ~/llama.cpp
 # For Qualcomm Adreno GPUs (uses Mesa Turnip driver):
 VK_ICD_FILENAMES=$PREFIX/share/vulkan/icd.d/freedreno_icd.aarch64.json ./build/bin/ggml-rpc-server -H 0.0.0.0 -p 50052 -d Vulkan0
 
-# For non-Adreno GPUs (Mali / Xclipse using stock Android Vulkan):
+# For non-Adreno GPUs (Mali / Xclipse using stock Android Vulkan) run the following command:
 # GGML_VK_DISABLE_COOPMAT=1 ./build/bin/ggml-rpc-server -H 0.0.0.0 -p 50052 -d Vulkan0
 ```
 Verify that `Devices:` lists `Vulkan0` and the server is listening on `0.0.0.0:50052`.
@@ -231,4 +301,27 @@ Verify that `Devices:` lists `Vulkan0` and the server is listening on `0.0.0.0:5
 ## Quick Troubleshooting
 
 * **`Failed to create server socket` on the phone:** A previous `ggml-rpc-server` process is still holding the port or Android has the socket in `TIME_WAIT`. Kill lingering processes with `pkill -9 -f ggml-rpc-server` or increment the port (e.g., `-p 50053`) and update the matching IP:port in TrueNAS `--rpc`.
-* **Container fails immediately on startup:** Every IP listed in `--rpc` must already have `ggml-rpc-server` running before TrueNAS boots the container; remove any offline phone IPs from the `--rpc` box.
+* **Container fails immediately on startup:** Every IP listed in `--rpc` must already have `ggml-rpc-server` running before the container boots; remove any offline phone IPs from the `--rpc` argument.
+
+---
+
+## How Everything Comes Together:
+This is a breakdown of how all of the `Tools & Concepts` interact with eachother to go from prompt to output.
+
+### Build Time
+`glslc` (which is apart of `shaderc`) compiles the shader source code (cloned from `llama.cpp`) into portable SPIR-V binary instructions, using `SPIRV-Headers` definitions so the generated bytecode matches the SPIR-V specification.
+
+### Builds are Ran on Devices
+Once `ggml-rpc-server` and `llama-server` are compiled from the same `llama.cpp` commit, `llama-server` is ran in a Docker container on the coordination server to first receive prompts to the LLM via the Web UI/API. `ggml-rpc-server` (built from `llama.cpp` with `ggml-vulkan` using `glslc` and `SPIRV-Headers`) runs on each worker phone to accept remote compute requests over the network.
+
+### Prompting
+The user types a prompt into the `llama-server` Web UI, then `llama-server` turns the prompt into tokens and builds the compute graph for the model. It then assigns layers/tensors to both itself and each distributed phone RPC worker.
+
+### Devices Receive Work
+Inside Termux (using Termux paths rooted at `$PREFIX`), `ggml-rpc-server` receives the weights, tensors, and compute instructions from `llama-server` over the network. `ggml-vulkan` takes those neural network operations and maps them to Vulkan compute buffers and compute shaders.
+
+Vulkan is the GPU compute API and `mesa-vulkan-icd-freedreno` is the Vulkan Driver for the phones' GPUs that translates Vulkan commands and SPIR-V shaders into native GPU instructions. The shaders run on thousands of GPU threads in parallel to do the math for the assigned layers and return the result back to the coordination server. During this time the coordination server is also doing the math for its own assigned layers.
+
+
+### Response
+The coordination server takes the results from each distributed phone and itself, predicts the next token, and repeats this process until finished. This is when the output is finally displayed to the user. 
